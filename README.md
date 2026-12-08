@@ -45,7 +45,8 @@ Pool: 3 live
 - Demoted or kicked → parked immediately, the post is fixed, you're told.
   Re-promote it and it comes back on its own.
 - Missed a promotion (bot was down)? It re-scans its own chat list every
-  `SYNC_EVERY` seconds, or run `/find`.
+  `SYNC_EVERY` seconds, or run `/find`. Channels you removed with `/forget`,
+  and channels Telegram reported as banned, deleted or private, are skipped.
 
 ### 2. The redirect post
 **Already have a post you like?** Reply **`.set`** to it. The account takes
@@ -101,8 +102,9 @@ redirect post's channel is checked the same way.
 Telegram answers *"the chat is restricted"* (banned by Telegram), *"the
 channel is private"* (deleted, or the account was kicked/banned) or *"the
 channel doesn't exist"*, the channel is removed for good and no longer
-tested. You get one *🔴 Removed from my list* message for the round. Paste
-its link again if you want it back. If this happens to the channel holding
+tested. You get one *🔴 Removed from the list* message for the round. The
+periodic channel search will not re-add it. Paste its link again, or
+re-promote the account, if you want it back. If this happens to the channel holding
 the redirect post, the post is forgotten and you're asked to `.set` a new
 one. Other refusals (for example a missing Post Messages right) still only
 park the channel.
@@ -144,7 +146,7 @@ It names the user ID that was ignored. That's the ID `OWNER_ID` needs to be
 | `/use <id>` | show this channel in the post |
 | `/slots <n>` | how many link lines the post has |
 | `/redraw` | rewrite the post now |
-| `/forget <id>` | drop a channel from the list |
+| `/forget <id>` | remove a channel; it is not re-added until you paste its link or re-promote the account |
 | `/unset` | forget the redirect post |
 | `.clearall` | wipe the account (asks first) |
 
