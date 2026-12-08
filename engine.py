@@ -62,12 +62,12 @@ def bind(client, me_id):
 
 
 _SHORT = {
-    "ChannelPrivateError": "the channel is private or deleted, or I was banned",
+    "ChannelPrivateError": "the channel is private or deleted, or this account was banned",
     "ChannelInvalidError": "the channel doesn't exist any more",
     "ChatRestrictedError": "Telegram has restricted (banned) the channel",
-    "ChatWriteForbiddenError": "I'm not allowed to post there",
-    "ChatAdminRequiredError": "I'm missing an admin right",
-    "UserBannedInChannelError": "I'm banned from posting there",
+    "ChatWriteForbiddenError": "this account is not allowed to post there",
+    "ChatAdminRequiredError": "this account is missing an admin right",
+    "UserBannedInChannelError": "this account is banned from posting there",
 }
 
 
@@ -218,7 +218,7 @@ async def dot_test(target):
     Returns (result, what_happened).
     """
     if target is None:
-        return GONE_NOW, "I can't reach it any more"
+        return GONE_NOW, "the channel can no longer be reached"
     try:
         sent = await call(lambda: tg.send_message(target, ".", silent=True), "dot test")
     except HICCUP as exc:
@@ -291,8 +291,8 @@ NOT_A_CHANNEL = "that is not a broadcast channel"
 JOIN_REFUSED = {
     InviteHashExpiredError: "that invite link has expired or was revoked",
     InviteHashInvalidError: "that invite link is not valid",
-    ChannelsTooMuchError: "I'm already in too many channels to join another",
-    ChannelPrivateError: "that channel is private, or I'm banned from it",
+    ChannelsTooMuchError: "this account is in too many channels to join another",
+    ChannelPrivateError: "that channel is private, or this account is banned from it",
 }
 
 
@@ -332,10 +332,10 @@ async def join_invite(code):
             lambda: tg(functions.messages.ImportChatInviteRequest(code)),
             f"join invite {code}")
     except UserAlreadyParticipantError:
-        return None, False, "I'm already in it, but Telegram won't show it to me"
+        return None, False, "this account is already a member, but Telegram did not return the channel"
     except InviteRequestSentError:
-        return None, False, ("this link needs approval: I sent a join request. "
-                             "Approve it, then promote me")
+        return None, False, ("this link requires approval; a join request was sent. "
+                             "Approve it, then promote this account")
     except (RPCError, *HICCUP) as exc:
         return None, False, _refused(exc)
     chat = next((c for c in getattr(updates, "chats", []) if _is_broadcast(c)), None)
@@ -372,6 +372,9 @@ async def adopt(entity):
     cid = peer(entity)
     if state.is_post_channel(cid):
         return False, "that channel holds the redirect post"
+    # adopt() only runs when the owner asks for this channel (pasted link or a
+    # fresh promotion), so an earlier /forget no longer applies.
+    state.unforget(cid)
     if state.get(cid):
         state.revive(cid)
         await state.save()
@@ -413,7 +416,7 @@ async def discover():
         if getattr(entity, "left", False) or ban_reason(entity):
             continue
         cid = peer(entity)
-        if state.is_post_channel(cid) or state.get(cid):
+        if state.is_post_channel(cid) or state.get(cid) or state.is_forgotten(cid):
             continue
         rights = cached_rights(entity)
         if rights is None:

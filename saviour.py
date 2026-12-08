@@ -108,7 +108,7 @@ async def rewrite(message, text):
 
 def synced_card(title, chat_id, channel, rights):
     can_post = ("yes" if rights is None or getattr(rights, "post_messages", False)
-                else "no " + ui.i('(needed for the "." test - it would count as deleted)'))
+                else "no " + ui.i('(required for the "." test; without it the channel fails)'))
     return ui.card("🟢", "Channel synced", [
         ui.kv("Name", ui.esc(title)),
         ui.kv("ID", ui.code(chat_id)),
@@ -136,11 +136,11 @@ async def ask_for_links_if_empty():
             await state.save()
             await tell(ui.card(
                 "🆘", "No working links left",
-                text="The redirect post has nothing to point at.\n\n"
-                     "Send me channel links here, one per line:",
+                text="The redirect post has no working channel to link to.\n\n"
+                     "Send channel links here, one per line:",
                 extra=[ui.quote([ui.code("@name"), ui.code("t.me/name"),
                                  ui.code("t.me/+invite"), ui.code("-100…")])],
-                foot="I'll check them and load them right away."))
+                foot="Each link is verified and added to the pool immediately."))
     elif state.live() and state.d["begging"]:
         state.d["begging"] = False
         await state.save()
@@ -171,10 +171,10 @@ async def try_post(chat_id, slots, reply=None):
             # Not a rights problem: waiting won't fix it, so say so and stop.
             state.waiting_set = None
             await state.save()
-            await tell(ui.card("❌", "Can't take over that post", [
+            await tell(ui.card("❌", "Cannot take over that post", [
                 ui.kv("Channel", ui.esc(await name_of(chat_id))),
                 ui.kv("Why", ui.i(why)),
-            ], foot="Reply .set to a post that has your t.me links in it."))
+            ], foot="Reply .set to a post that contains your t.me links."))
             return True
         return False
     # A channel can't redirect to itself.
@@ -197,13 +197,13 @@ async def try_post(chat_id, slots, reply=None):
         rows += [ui.kv("Look", "your own post, kept exactly as it is"),
                  ui.kv("Links", f"{slots} position(s), swapped automatically")]
         if removed:
-            rows.append(ui.kv("Old post", "🗑 deleted (it was a duplicate)"))
+            rows.append(ui.kv("Old post", "🗑 deleted (duplicate)"))
     else:
         rows.append(ui.kv("Lines", str(slots)))
     if result.startswith("error"):
         rows.append(ui.kv("Post", ui.post_result(result)))
-    await tell(ui.card("✅", "Took over your post" if reply else "Redirect post is live",
-                       rows, foot="It updates itself whenever the links change."))
+    await tell(ui.card("✅", "Post taken over" if reply else "Redirect post is live",
+                       rows, foot="The post is updated automatically whenever the links change."))
     return True
 
 
@@ -216,12 +216,12 @@ async def keep_existing(chat_id, slots, asked_slots):
     result = await engine.redraw_post()
     if result.startswith("error") or result in ("post-deleted", "post-lost", "none"):
         return False                     # it's really gone: make a new one
-    await tell(ui.card("✏️", "Kept your existing post", [
+    await tell(ui.card("✏️", "Existing post updated", [
         ui.kv("Channel", ui.esc(await name_of(chat_id))),
         ui.kv("Post", ui.post_result(result)),
         ui.kv("Lines", str(state.slots())),
-    ], text="A redirect post is already up here, so I updated it instead of "
-            "posting a second one.",
+    ], text="A redirect post already exists in this channel, so it was updated "
+            "instead of publishing a second one.",
         foot="To take over a different post, reply .set to it."))
     return True
 
@@ -265,11 +265,11 @@ async def on_set(event):
     await tell(ui.card("⏳", "Waiting for admin rights", [
         ui.kv("Channel", ui.esc(await name_of(chat_id))),
         ui.kv("ID", ui.code(chat_id)),
-    ], text=f"I saw your {ui.code('.set')} but I can't "
+    ], text=f"{ui.code('.set')} received, but this account cannot "
             f"{'edit posts' if reply else 'post'} there yet.",
-        foot=("Promote me with Post + Edit Messages rights and I'll take the post "
-              "over by itself.") if reply else
-             "Promote me and the post goes up by itself."))
+        foot=("Grant the Post Messages and Edit Messages of Others rights; the post "
+              "is taken over automatically.") if reply else
+             "Promote this account to admin; the post is published automatically."))
 
 
 # --------------------------------------------------- promoted / demoted / joined
@@ -301,11 +301,11 @@ async def on_membership(update):
         if chat_id in joined_from_dm:
             joined_from_dm.discard(chat_id)
             return
-        await tell(ui.card("👀", "Joined a channel", [
+        await tell(ui.card("👀", "Joined channel", [
             ui.kv("Name", ui.esc(title)),
             ui.kv("ID", ui.code(chat_id)),
             ui.kv("Role", "member, not admin"),
-        ], foot="Promote me and I'll take it from there."))
+        ], foot="Promote this account to admin to add the channel to the pool."))
         return
 
     if promoted:
@@ -327,7 +327,7 @@ async def on_membership(update):
                 ui.kv("Name", ui.esc(title)),
                 ui.kv("ID", ui.code(chat_id)),
                 ui.kv("Needs", ui.b("Invite Users via Link")),
-            ], foot="Tick it and I'll add the channel on my own."))
+            ], foot="Once the right is granted, the channel is added automatically."))
             return
         added, why = await engine.adopt(entity)
         if not added:
@@ -346,8 +346,9 @@ async def on_membership(update):
             await tell(ui.card("🔴", "Redirect post lost", [
                 ui.kv("Channel", ui.esc(title)),
                 ui.kv("ID", ui.code(chat_id)),
-            ], text="I lost my admin rights there, so I can't keep the post.",
-                foot="Fix my rights and post .set there again."))
+            ], text="Admin rights in that channel were removed, so the post can no "
+                     "longer be maintained.",
+                foot="Restore the admin rights, then post .set there again."))
             return
         if state.get(chat_id):
             was_shown = (state.active_channel() or {}).get("id") == chat_id
@@ -356,12 +357,12 @@ async def on_membership(update):
             result = await engine.redraw_post()
             if was_shown:
                 await tell_switch(state.get(chat_id), result)
-            await tell(ui.card("🔴", "Demoted in a channel", [
+            await tell(ui.card("🔴", "Admin rights removed", [
                 ui.kv("Name", ui.esc(title)),
                 ui.kv("ID", ui.code(chat_id)),
                 ui.kv("Now", "parked, out of the post"),
                 ui.kv("Post", ui.post_result(result)),
-            ], foot="Re-promote me and it comes back by itself."))
+            ], foot="Promote this account again and the channel returns automatically."))
             await ask_for_links_if_empty()
 
 
@@ -420,7 +421,7 @@ async def one_round():
         elif verdict == REMOVE:
             log.warning("%s removed from the list: %s", channel["id"], note)
             channel["reason"] = note
-            state.drop(channel["id"])
+            state.forget(channel["id"])
             removed.append(channel)
         elif verdict == GONE_FOR_SURE:
             # The dot test settled it: no strikes, no waiting.
@@ -459,28 +460,29 @@ async def one_round():
         if not chunk:
             break
         await tell(ui.card(
-            "🔴", "Removed from my list",
-            text="Telegram says these channels are banned, deleted or private:",
+            "🔴", "Removed from the list",
+            text="Telegram reports these channels as banned, deleted or private:",
             extra=[ui.quote([f"{ui.b(c['title'])}  {ui.code(c['id'])}\n"
                              f"      ↳ {ui.i(c.get('reason') or 'unknown')}"
                              for c in chunk]),
                    ui.kv("Pool", f"{len(state.live())} live"),
                    ui.kv("Post", ui.post_result(result))],
-            foot="They are no longer tested. Paste a link to add one back."))
+            foot="They are no longer tested and will not be re-added automatically. "
+                 "Paste a link to add one back."))
     if result == "post-lost":
         await tell(ui.card("🔴", "Redirect post channel lost", [
             ui.kv("Why", ui.i("the channel is banned, deleted or private")),
-        ], foot="I stopped monitoring it. Post .set in a new channel."))
+        ], foot="Monitoring has stopped. Post .set in another channel."))
 
     for channel in gone:
-        await tell(ui.card("🔴", "Channel deleted — removed from the post", [
+        await tell(ui.card("🔴", "Channel failed its check — removed from the post", [
             ui.kv("Name", ui.esc(channel["title"])),
             ui.kv("ID", ui.code(channel["id"])),
             ui.kv("Why", ui.i(channel.get("reason") or "unknown")),
             ui.kv("Post", ui.post_result(result)),
             ui.kv("Pool", f"{len(state.live())} live"),
-        ], foot="Kept in my list and re-tested every round — if it ever works "
-                "again it comes back by itself."))
+        ], foot="It stays in the list and is re-tested every round. It returns "
+                "automatically once it passes."))
     if switched and result != "post-lost":
         await tell_switch(old, result)
     for channel in warned:
@@ -489,7 +491,7 @@ async def one_round():
             ui.kv("ID", ui.code(channel["id"])),
             ui.kv("Strike", f"1 / {config.STRIKES}"),
             ui.kv("Why", ui.i(channel.get("reason") or "unknown")),
-        ], foot="Nothing has changed yet — I'm watching it."))
+        ], foot="No action taken yet. It will be re-checked next round."))
     for chunk in ui.pages(parked):
         if not chunk:
             break
@@ -498,12 +500,12 @@ async def one_round():
             text=f"These failed {config.STRIKES} checks in a row:",
             extra=[ui.quote([ui.channel_line(c) for c in chunk]),
                    ui.kv("Pool", f"{len(state.live())} live")],
-            foot="They stay in my list and come back on their own if they recover."))
+            foot="They stay in the list and return automatically once they pass a check."))
     for channel in back:
         await tell(ui.card("🟢", "Channel is back", [
             ui.kv("Name", ui.esc(channel["title"])),
             ui.kv("ID", ui.code(channel["id"])),
-        ], foot="It's working again and back in the pool."))
+        ], foot="It passed its check and is back in the pool."))
     for channel, note in relinked:
         await tell(ui.card("🔁", "New invite link", [
             ui.kv("Name", ui.esc(channel["title"])),
@@ -512,10 +514,10 @@ async def one_round():
         ]))
     if result == "reposted":
         await tell(ui.card("♻️", "Redirect post replaced",
-                           text="It had been deleted, so I put a new one up."))
+                           text="The previous post was deleted, so a new one was published."))
     elif result == "post-deleted":
         await tell(ui.card("🔴", "Redirect post deleted",
-                           foot="Post .set in the channel again when you're ready."))
+                           foot="Post .set in the channel to publish a new one."))
 
     await ask_for_links_if_empty()
 
@@ -530,6 +532,9 @@ async def health_loop():
         await asyncio.sleep(config.CHECK_EVERY)
 
 
+_told_missing_right = set()
+
+
 async def look_for_channels(quiet=False):
     """Catch promotions whose live update we missed (restart, dropped update)."""
     found = await engine.discover()
@@ -542,11 +547,16 @@ async def look_for_channels(quiet=False):
             rights = engine.cached_rights(entity)
             await tell(synced_card(entity.title, cid, channel, rights))
         for entity in nores:
+            # The search runs every SYNC_EVERY seconds; report each channel
+            # once instead of every time until the right is granted.
+            if engine.peer(entity) in _told_missing_right:
+                continue
+            _told_missing_right.add(engine.peer(entity))
             await tell(ui.card("🟠", "One admin right missing", [
                 ui.kv("Name", ui.esc(entity.title)),
                 ui.kv("ID", ui.code(engine.peer(entity))),
                 ui.kv("Needs", ui.b("Invite Users via Link")),
-            ], foot="Tick it and I'll add the channel on my own."))
+            ], foot="Once the right is granted, the channel is added automatically."))
     if fresh:
         await ask_for_links_if_empty()
         await engine.redraw_post()
@@ -594,9 +604,9 @@ def owner(func):
             await func(event)
         except Exception as exc:
             log.exception("/%s failed", func.__name__)
-            await answer(event, ui.card("⚠️", "That didn't work", [
+            await answer(event, ui.card("⚠️", "Command failed", [
                 ui.kv("Error", ui.i(engine.brief(exc)))],
-                foot="I'm still running."))
+                foot="The bot is still running."))
     return guard
 
 
@@ -610,18 +620,18 @@ async def cmd_help(event):
         extra=[
             ui.b("Overview"),
             ui.quote([row("/status", "pool, post and last check"),
-                      row("/channels", "every channel I know"),
+                      row("/channels", "every channel in the list"),
                       row("/links", "every invite link")]),
             ui.b("Checks"),
             ui.quote([row(".check", "test every channel with a \".\" now (or /scan)"),
-                      row("/find", "look for channels I'm admin in")]),
+                      row("/find", "search for channels where this account is admin")]),
             ui.b("The post"),
             ui.quote([row("/use <id>", "show this channel in the post"),
                       row("/slots <n>", "how many link lines it has"),
                       row("/redraw", "rewrite the post now"),
                       row("/unset", "forget the redirect post")]),
             ui.b("Cleanup"),
-            ui.quote([row("/forget <id>", "drop a channel from my list"),
+            ui.quote([row("/forget <id>", "remove a channel; it is not re-added automatically"),
                       row(".clearall", "wipe the account (asks first)")]),
             ui.b("In your channel"),
             ui.quote([f"{ui.code('.set')} as a {ui.b('reply')} to a post — take it "
@@ -629,7 +639,7 @@ async def cmd_help(event):
                       f"{ui.code('.set')} / {ui.code('.set 3')} — new post (or update "
                       "the one that's already there)"]),
         ],
-        foot="Paste channel links here any time: I join them and add them."))
+        foot="Paste channel links here at any time to join and add them."))
 
 
 @owner
@@ -652,7 +662,7 @@ async def cmd_status(event):
     ]
     head = ui.card("📊", "Status", rows)
     if not state.channels:
-        await answer(event, head + "\n" + ui.i("No channels yet — promote me in one."))
+        await answer(event, head + "\n" + ui.i("No channels yet. Promote this account to admin in a channel."))
         return
     if len(state.channels) <= ui.PER_PAGE:
         active = chosen["id"] if chosen else None
@@ -666,8 +676,8 @@ async def cmd_status(event):
 async def cmd_channels(event):
     if not state.channels:
         await answer(event, ui.card("📡", "Channels",
-                                    foot="Nothing yet. Promote me in a channel "
-                                         "and it shows up here."))
+                                    foot="No channels yet. Promote this account "
+                                         "to admin in a channel to add one."))
         return
     await answer(event, channel_list(
         f"Channels · {len(state.live())} live, {len(state.dead())} parked",
@@ -690,7 +700,7 @@ async def cmd_links(event):
 async def cmd_scan(event):
     if _round.locked():
         await answer(event, ui.card("⏳", "A check is already running",
-                                    foot="Hold on, results come in a moment."))
+                                    foot="Results will be sent when it finishes."))
         return
     note = await answer(event, ui.card(
         "🔍", "Checking every channel…",
@@ -704,7 +714,7 @@ async def cmd_scan(event):
 
 @owner
 async def cmd_find(event):
-    note = await answer(event, ui.card("🔎", "Going through my chats…"))
+    note = await answer(event, ui.card("🔎", "Searching for channels…"))
     fresh, nores = await look_for_channels(quiet=True)
     if not fresh and not nores:
         await rewrite(note, ui.card("🔎", "Search finished",
@@ -745,9 +755,15 @@ def usage(cmd, now=None):
     return ui.card("ℹ️", "How to use it", rows)
 
 
+def channel_id(raw):
+    """Accept an id as shown in /channels (-100…) or as a bare number."""
+    value = int(raw)
+    return value if value < 0 else int(f"-100{value}")
+
+
 def not_listed(raw):
-    return ui.card("❌", "Not in my list", [ui.kv("ID", ui.code(raw))],
-                   foot="See /channels for the IDs I know.")
+    return ui.card("❌", "Not in the list", [ui.kv("ID", ui.code(raw))],
+                   foot="Run /channels to see the listed IDs.")
 
 
 @owner
@@ -785,16 +801,26 @@ async def cmd_forget(event):
     if not raw:
         await answer(event, usage("/forget <-100 channel id>"))
         return
-    channel = state.get(int(raw))
-    if not channel:
-        await answer(event, not_listed(raw))
+    chat_id = channel_id(raw)
+    channel = state.get(chat_id)
+    already = state.is_forgotten(chat_id)
+    if not channel and already:
+        await answer(event, ui.card("ℹ️", "Already removed", [
+            ui.kv("ID", ui.code(chat_id))],
+            foot="It will not be added again unless you paste its link or "
+                 "promote this account in it again."))
         return
-    state.drop(int(raw))
+    # Forget it even when it isn't listed right now: the background search
+    # may have just removed it and would otherwise re-add it later.
+    state.forget(chat_id)
     await state.save()
-    await answer(event, ui.card("🗑", "Channel dropped", [
-        ui.kv("Name", ui.esc(channel["title"])),
-        ui.kv("ID", ui.code(channel["id"])),
-        ui.kv("Post", ui.post_result(await engine.redraw_post()))]))
+    rows = [ui.kv("Name", ui.esc(channel["title"]) if channel else ui.i("not in the list")),
+            ui.kv("ID", ui.code(chat_id))]
+    if channel:
+        rows.append(ui.kv("Post", ui.post_result(await engine.redraw_post())))
+    await answer(event, ui.card("🗑", "Channel removed", rows,
+                                foot="It will not be re-added automatically. Paste "
+                                     "its link to add it back."))
     await ask_for_links_if_empty()
 
 
@@ -806,7 +832,7 @@ async def cmd_use(event):
         await answer(event, usage("/use <-100 channel id>",
                                   ui.esc(chosen["title"]) if chosen else "nothing"))
         return
-    channel = state.get(int(raw))
+    channel = state.get(channel_id(raw))
     if not channel:
         await answer(event, not_listed(raw))
         return
@@ -814,9 +840,9 @@ async def cmd_use(event):
         await answer(event, ui.card("🔴", "That channel is parked", [
             ui.kv("Name", ui.esc(channel["title"])),
             ui.kv("Why", ui.i(channel.get("reason") or "unknown"))],
-            foot="Pick a live one, or /scan to re-check it."))
+            foot="Choose a live channel, or run /scan to re-check this one."))
         return
-    state.d["active"] = int(raw)
+    state.d["active"] = channel["id"]
     await state.save()
     await answer(event, ui.card("⭐", "Now showing", [
         ui.kv("Name", ui.esc(channel["title"])),
@@ -829,11 +855,11 @@ async def cmd_use(event):
 async def cmd_clearall(event):
     if not event.pattern_match.group(1):
         await answer(event, ui.card(
-            "🧨", "Wipe this account?",
+            "🧨", "Confirm account wipe",
             text="This empties the account completely:",
             extra=[ui.quote([
                 "🗑 deletes every group and channel it created",
-                "🚪 leaves every other group and channel — including the whole "
+                "🚪 leaves every other group and channel, including the whole "
                 "link pool and the redirect channel",
                 "🚫 blocks every private chat and wipes its history"]),
                 "Only this chat and Saved Messages survive. "
@@ -895,6 +921,7 @@ async def cmd_clearall(event):
         await asyncio.sleep(config.GAP)
 
     state.d["channels"] = []
+    state.d["forgotten"] = []
     state.forget_post()
     state.waiting_set = None
     state.d["active"] = None
@@ -905,9 +932,9 @@ async def cmd_clearall(event):
         ui.kv("Left", str(tally["left"])),
         ui.kv("Blocked and wiped", str(tally["blocked"])),
         ui.kv("Failed", str(tally["failed"])),
-    ], text="My pool and post are reset. This chat and Saved Messages were kept "
-            "on purpose.",
-        foot="I'm still running — add me to channels whenever you want to "
+    ], text="The pool and the post have been reset. This chat and Saved Messages "
+            "were kept.",
+        foot="The bot is still running. Add this account to channels to "
              "start again."))
 
 
@@ -982,8 +1009,8 @@ async def on_dm(event):
         blocks += [ui.b(f"👀 Joined, waiting for admin ({len(waiting)})"),
                    ui.quote([f"{ui.esc(e.title)}  {ui.code(engine.peer(e))}"
                              for e in waiting]
-                            + [ui.i("Promote me with Invite Users via Link and "
-                                    "Post Messages; each one is added by itself.")])]
+                            + [ui.i("Grant Invite Users via Link and Post Messages; "
+                                    "each channel is then added automatically.")])]
     if bad:
         blocks += [ui.b(f"❌ Not loaded ({len(bad)})"), ui.quote(bad)]
     rows = []
@@ -992,7 +1019,7 @@ async def on_dm(event):
         rows = [ui.kv("Pool", f"{len(state.live())} live"),
                 ui.kv("Post", ui.post_result(await engine.redraw_post()))]
         if not state.post and not state.waiting_set:
-            foot = "No redirect post yet — post .set in your public channel."
+            foot = "No redirect post yet. Post .set in your public channel."
     icon = ("✅" if good and not bad and not waiting else
             "⚠️" if good or waiting else "❌")
     await rewrite(note, ui.card(icon, "Links checked", rows, extra=blocks, foot=foot))

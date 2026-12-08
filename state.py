@@ -21,6 +21,8 @@ EMPTY = {
     "active": None,      # id of the channel shown in the post
     "begging": False,    # already asked the owner for new links
     "checked": 0,        # unix time of the last finished round
+    "forgotten": [],     # ids removed by /forget or found banned/deleted:
+                         # the background search must never re-add them
 }
 
 
@@ -75,6 +77,26 @@ class State:
         self.d["channels"] = [c for c in self.channels if c["id"] != chat_id]
         if self.d["active"] == chat_id:
             self.d["active"] = None
+
+    # ---------------------------------------------------------- forgotten
+    # A channel dropped with /forget, or removed because Telegram says it is
+    # banned, deleted or private, goes on this list. The periodic search
+    # (discover) skips it; otherwise it would be re-added a few minutes later,
+    # fail its next check and be removed again, over and over. Pasting its
+    # link or promoting the account again takes it off the list.
+    def forget(self, chat_id):
+        self.drop(chat_id)
+        forgotten = self.d.setdefault("forgotten", [])
+        if chat_id not in forgotten:
+            forgotten.append(chat_id)
+
+    def unforget(self, chat_id):
+        forgotten = self.d.setdefault("forgotten", [])
+        if chat_id in forgotten:
+            forgotten.remove(chat_id)
+
+    def is_forgotten(self, chat_id):
+        return chat_id in self.d.get("forgotten", [])
 
     def live(self):
         return [c for c in self.channels if not c.get("offline")]
