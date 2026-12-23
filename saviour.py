@@ -411,7 +411,7 @@ async def report_helpers():
         await tell(ui.card("🟠", "Helper account could not check a link", [
             ui.kv("Helper", f"{helper.slot} · {ui.esc(helper.name)}"),
             ui.kv("Problem", ui.i(what)),
-        ], foot="The other accounts are taking its turns. You will be told "
+        ], foot="The other helper (or the main account) is taking its turns. You will be told "
                 "when it works again."))
     while helpers.recovered:
         helper = helpers.recovered.pop(0)
@@ -561,7 +561,7 @@ async def one_round(full=True):
 
 
 async def health_loop():
-    """Invite links every 3-4 min (random), the "." test every CHECK_EVERY."""
+    """Invite links every 1-2 min (random), the "." test every 5 min."""
     await asyncio.sleep(20)
     while True:
         full = time.time() - state.d.get("dotted", 0) >= config.CHECK_EVERY - 5
@@ -1115,14 +1115,14 @@ async def cmd_helpers(event):
                     f"\n      {status}")
     if not rows:
         await answer(event, ui.card("👥", "Helper accounts",
-                                    text="None yet. Invite links are checked by "
-                                         "the main account alone.",
+                                    text="None yet. Until you add some, the main "
+                                         "account checks the invite links itself.",
                                     foot="Send .login to add one."))
         return
     await answer(event, ui.card(
         "👥", f"Helper accounts · {len(rows)} / {config.MAX_HELPERS}",
         text=ui.quote(rows),
-        foot="They take turns with the main account. .logout <slot> removes one."))
+        foot="They take turns checking invite links. .logout <slot> removes one."))
 
 
 @owner

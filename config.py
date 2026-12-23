@@ -46,11 +46,12 @@ SLOTS = _int("POST_SLOTS", 5)                 # link lines in the post
 TITLE = (os.getenv("POST_TITLE") or "none").strip()   # "none" = no title line
 
 # --- timing ----------------------------------------------------------------
-CHECK_EVERY = _int("CHECK_EVERY", 900)        # seconds between "." tests (15 min)
-# Invite links are opened, visitor-style, far more often: every LINK_CHECK_MIN
-# to LINK_CHECK_MAX seconds (a random time in that window, 3-4 min default).
-LINK_MIN = max(_int("LINK_CHECK_MIN", 180), 30)
-LINK_MAX = max(_int("LINK_CHECK_MAX", 240), LINK_MIN)
+# Fixed on purpose, not read from .env:
+#   the "." test runs every 5 minutes,
+#   invite links are opened every 1-2 minutes (a random time in that window).
+CHECK_EVERY = 300
+LINK_MIN = 60
+LINK_MAX = 120
 SYNC_EVERY = _int("SYNC_EVERY", 900)          # seconds between dialog scans
 GAP = max(_int("GAP", 3), 1)                  # seconds between two channels
 MAX_WAIT = max(_int("MAX_WAIT", 300), 10)     # longest flood-wait to sit out

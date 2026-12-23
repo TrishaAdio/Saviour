@@ -75,8 +75,8 @@ https://t.me/+pbib86sOwyU1NjRh
 Every line shows the channel that is currently live. When it dies, the **same
 post is edited** to show the next one — never reposted.
 
-### 3. Invite-link checks — every 3 to 4 minutes
-At a random time every 3 to 4 minutes (`LINK_CHECK_MIN` / `LINK_CHECK_MAX`),
+### 3. Invite-link checks — every 1 to 2 minutes
+At a random time every 1 to 2 minutes (fixed in `config.py`),
 each live channel's invite link is opened the way a visitor would open it.
 
 - **The link works** → nothing changes.
@@ -87,12 +87,13 @@ each live channel's invite link is opened the way a visitor would open it.
   **at once** and the post switches to the next working channel. It is
   re-tested every round and returns by itself once it has a working link.
 
-The checks rotate between the main account and your helper accounts (see
-*Helper accounts* below), one channel after another, so no single account
-runs into Telegram's rate limits.
+The checks are done by your two helper accounts (see *Helper accounts*
+below), taking turns one channel after another, so neither runs into
+Telegram's rate limits. The main account only checks links when no helper is
+free (none added yet, or both rate-limited).
 
-### 4. The "." test — every 15 minutes
-Every `CHECK_EVERY` seconds (default 900 = 15 min), or when you send
+### 4. The "." test — every 5 minutes
+Every 5 minutes (fixed in `config.py`), or when you send
 **`.check`**, the account **posts a `.` in each channel and deletes it at
 once**. Nothing else is ever changed: no bio, no name.
 
@@ -239,8 +240,6 @@ session); clean up with `pkill -f saviour.py`.
 | `OWNER_ID` | — | your own account, not the bot's |
 | `POST_SLOTS` | `5` | link lines in the post |
 | `POST_TITLE` | `none` | bold line above the links |
-| `CHECK_EVERY` | `900` | seconds between `.` tests (15 min) |
-| `LINK_CHECK_MIN` / `LINK_CHECK_MAX` | `180` / `240` | invite links are checked at a random time in this window (seconds) |
 | `MAX_HELPERS` | `2` | helper accounts `.login` may add |
 | `OWNER_PHRASE` | — | sending this text makes the sender the owner; empty = off |
 | `SYNC_EVERY` | `900` | seconds between searches for new channels (`0` = off) |
