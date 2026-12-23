@@ -11,6 +11,7 @@ import asyncio
 import html
 import logging
 import re
+import time
 
 from telethon import functions, types
 from telethon.errors import (
@@ -31,9 +32,12 @@ from telethon.errors import (
     TimedOutError,
     UserAlreadyParticipantError,
     UserNotParticipantError,
+    UsernameInvalidError,
+    UsernameNotOccupiedError,
 )
 
 import config
+import helpers
 import template
 from state import state
 
@@ -146,34 +150,123 @@ def invite_code(link):
     return None
 
 
-async def link_works(link):
-    """True = Telegram says it works, False = clearly dead, None = unclear."""
-    if not link:
-        return False
+def public_name(link):
+    """``name`` from t.me/name or @name, or None."""
+    name = re.sub(r"^(?:https?://)?(?:t|telegram)\.(?:me|dog)/", "", (link or "").strip())
+    name = name.strip("/").split("?")[0].lstrip("@")
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", name) else None
+
+
+# --------------------------------------------- invite-link checks, rotated
+# Each link check is done by the next account in line - the main account,
+# then helper 1, then helper 2, then the main account again - so the checks
+# are spread out and no account hits Telegram's rate limits. A rate-limited
+# account sits out until its wait is over; the next one takes its turn.
+_turn = 0
+_main_cool = 0.0
+
+
+def _lineup():
+    """Every account that may check right now, in rotation order."""
+    accounts = ([None] if time.time() >= _main_cool else []) + helpers.ready()
+    if not accounts:
+        return []
+    start = _turn % len(accounts)
+    return accounts[start:] + accounts[:start]
+
+
+def _who(account):
+    return "main account" if account is None else account.label
+
+
+async def _open_link(client, link, channel_id):
+    """Open a link the way a visitor would. (works, note); raises if unclear."""
     code = invite_code(link)
-    if code is None:                      # a public t.me/name link
-        name = link.rstrip("/").split("/")[-1].lstrip("@")
-        if not name:
-            return None
+    if code:
         try:
-            found = await entity_of(name)
-            return isinstance(found, types.Channel)
-        except GONE:
-            return False
-        except (ValueError, RPCError, *HICCUP) as exc:
-            log.info("could not resolve %s: %s", link, brief(exc))
-            return None
+            found = await client(functions.messages.CheckChatInviteRequest(code))
+        except (InviteHashExpiredError, InviteHashInvalidError):
+            return False, "the invite link has expired or was revoked"
+        chat = getattr(found, "chat", None)          # Already / Peek carry it
+        if chat is not None and ban_reason(chat):
+            return False, ban_reason(chat)
+        return True, ""
+    name = public_name(link)
+    if not name:
+        return False, "the saved link is not a t.me link"
+    # ResolveUsername always asks Telegram. get_entity() may answer from the
+    # local cache, which kept a lost or reused username looking fine.
     try:
-        answer = await call(
-            lambda: tg(functions.messages.CheckChatInviteRequest(code)),
-            f"check invite {code}")
-        return isinstance(answer, (types.ChatInviteAlready, types.ChatInvite,
-                                   types.ChatInvitePeek))
-    except (InviteHashExpiredError, InviteHashInvalidError):
-        return False
-    except (RPCError, *HICCUP) as exc:
-        log.warning("invite check of %s unclear: %s", link, brief(exc))
-        return None
+        found = await client(functions.contacts.ResolveUsernameRequest(name))
+    except (UsernameNotOccupiedError, UsernameInvalidError):
+        return False, f"@{name} no longer exists"
+    chat = next((c for c in found.chats if isinstance(c, types.Channel)), None)
+    if chat is None or (channel_id and peer(chat) != channel_id):
+        return False, f"@{name} now belongs to a different chat"
+    if ban_reason(chat):
+        return False, ban_reason(chat)
+    return True, ""
+
+
+async def _one_check(link, channel_id, skip=()):
+    """One account checks the link. (works, note, account).
+
+    works is None when no account could give a clear answer.
+    """
+    global _turn, _main_cool
+    problems = []
+    for account in _lineup():
+        if account in skip:
+            continue
+        _turn += 1
+        client = tg if account is None else account.client
+        try:
+            works, note = await asyncio.wait_for(
+                _open_link(client, link, channel_id), 30)
+        except (FloodWaitError, SlowModeWaitError) as exc:
+            wait = int(getattr(exc, "seconds", 0) or 0)
+            if account is None:
+                _main_cool = time.time() + wait + 1
+                log.warning("main account rate-limited for %ss on link checks", wait)
+            else:
+                helpers.trouble(account, "flood",
+                                f"Telegram rate-limited it for {wait}s", cool=wait)
+            problems.append(f"{_who(account)}: rate-limited")
+            continue
+        except helpers.SIGNED_OUT as exc:
+            if account is None:
+                raise
+            await helpers.signed_out(account, exc)
+            problems.append(f"{_who(account)}: logged out")
+            continue
+        except (RPCError, *HICCUP) as exc:
+            if account is not None:
+                helpers.trouble(account, "error",
+                                f"it could not open an invite link ({brief(exc)})")
+            problems.append(f"{_who(account)}: {brief(exc)}")
+            continue
+        if account is not None:
+            helpers.worked(account)
+        return works, note, account
+    return None, "; ".join(problems) or "no account is free to check", None
+
+
+async def link_check(link, channel_id=None, confirm=True):
+    """Does this invite link work for visitors? (True/False/None, note).
+
+    A "dead" answer is confirmed by a second account when there is one, so a
+    single account's odd answer can't make us revoke a working link.
+    """
+    if not link:
+        return False, "the channel has no invite link saved"
+    works, note, account = await _one_check(link, channel_id)
+    if works is False and confirm:
+        again, _, other = await _one_check(link, channel_id, skip=(account,))
+        if again is True:
+            log.warning("%s said %s is dead (%s) but %s opened it: keeping it",
+                        _who(account), link, note, _who(other))
+            return True, ""
+    return works, note
 
 
 async def make_link(entity, replace=False):
@@ -191,17 +284,26 @@ async def make_link(entity, replace=False):
     return (link, "") if link else (None, "Telegram returned no link")
 
 
-async def rotate_link(channel, entity):
-    """Swap in a fresh invite link and only keep it once it checks out."""
-    link, why = await make_link(entity, replace=True)
+async def relink(channel, entity, why):
+    """The link people see is dead: put a fresh, verified one in its place.
+
+    Returns (verdict, note). A dead link that can't be replaced takes the
+    channel out of the post at once - showing a link nobody can open is the
+    one thing the post must never do.
+    """
+    link, err = await make_link(entity, replace=True)
     if not link:
-        return False, why
-    await asyncio.sleep(2)            # give Telegram a moment to register it
-    channel["link"] = link            # keep it either way: it's all we have
+        return GONE_FOR_SURE, (f"its invite link stopped working ({why}) and no "
+                               f"new one could be made ({err})")
+    channel["link"] = link
     await state.save()
-    if await link_works(link) is True:
-        return True, ""
-    return False, "the fresh link has not confirmed yet"
+    await asyncio.sleep(2)            # give Telegram a moment to register it
+    works, note = await link_check(link, channel["id"], confirm=False)
+    if works is False:
+        return GONE_FOR_SURE, f"even a brand-new invite link fails ({note})"
+    # True, or nobody could check yet: Telegram just made this link for us,
+    # so it is still far better than the dead one.
+    return RELINKED, f"its old invite link stopped working ({why})"
 
 
 # ------------------------------------------------------------ the dot test
@@ -252,10 +354,12 @@ async def _fresh(cid):
 
 
 # --------------------------------------------------------------- one check
-async def check(channel):
-    """One channel, one test: post a "." and delete it. Returns (verdict, note).
+async def check(channel, full=True):
+    """Check one channel. Returns (verdict, note).
 
-    Nothing else is ever changed in the channel - no bio, no name.
+    full=True  : the "." test, then the invite link (every CHECK_EVERY).
+    full=False : the invite link only (every LINK_CHECK_MIN-MAX seconds).
+    Nothing is ever changed in the channel - no bio, no name.
     """
     try:
         target = await _fresh(channel["id"])
@@ -263,27 +367,29 @@ async def check(channel):
         return REMOVE, brief(exc)
     except (RPCError, *HICCUP) as exc:
         return UNSURE, f"Telegram did not answer ({brief(exc)})"
-    banned = ban_reason(target)
-    if banned:
-        return REMOVE, banned
+    if target is not None:
+        banned = ban_reason(target)
+        if banned:
+            return REMOVE, banned
 
-    result, how = await dot_test(target)
-    if result == BANNED:
-        return REMOVE, how
-    if result == GONE_NOW:
-        return GONE_FOR_SURE, how
-    if result == NO_ANSWER:
-        return UNSURE, how
+    if full:
+        result, how = await dot_test(target)
+        if result == BANNED:
+            return REMOVE, how
+        if result == GONE_NOW:
+            return GONE_FOR_SURE, how
+        if result == NO_ANSWER:
+            return UNSURE, how
+    elif target is None:
+        return UNSURE, "the channel did not open; the next \".\" test decides"
 
-    # Alive. Make sure the invite link people see still works (read-only);
-    # a revoked one is replaced with a fresh, verified link.
-    works = await link_works(channel.get("link") or "")
-    if works is not False:
+    works, note = await link_check(channel.get("link"), channel["id"])
+    if works is None:
+        return UNSURE, f"nobody could check the invite link ({note})"
+    if works:
         return OK, ""
-    fixed, detail = await rotate_link(channel, target)
-    if fixed:
-        return RELINKED, "its old invite link had stopped working"
-    return UNSURE, f"its invite link died; {detail}"
+    log.warning("%s: invite link dead (%s), making a new one", channel["id"], note)
+    return await relink(channel, target, note)
 
 
 # ------------------------------------------------------- joining from a link

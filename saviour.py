@@ -21,16 +21,27 @@ import fcntl
 import functools
 import logging
 import os
+import random
 import re
 import sys
 import time
 
 from telethon import TelegramClient, events, types
-from telethon.errors import RPCError
+from telethon.errors import (
+    FloodWaitError,
+    PasswordHashInvalidError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    PhoneNumberBannedError,
+    PhoneNumberInvalidError,
+    RPCError,
+    SessionPasswordNeededError,
+)
 from telethon.tl import functions
 
 import config
 import engine
+import helpers
 import ui
 from engine import GONE_FOR_SURE, OK, RELINKED, REMOVE, UNSURE
 from state import state
@@ -380,12 +391,35 @@ async def tell_switch(old, result):
     ]))
 
 
-async def round_now():
+async def round_now(full=True):
     async with _round:
-        await one_round()
+        await one_round(full)
+    await report_helpers()
 
 
-async def one_round():
+async def report_helpers():
+    """Tell the owner about helper accounts that stopped working or recovered."""
+    while helpers.lost:
+        slot, name, why = helpers.lost.pop(0)
+        await tell(ui.card("🔴", "Helper account stopped working", [
+            ui.kv("Helper", f"{slot} · {ui.esc(name)}"),
+            ui.kv("Why", ui.i(why)),
+            ui.kv("Helpers left", str(len(helpers.all_helpers()))),
+        ], foot="Its session was removed. Send .login to add an account again."))
+    while helpers.trouble_news:
+        helper, what = helpers.trouble_news.pop(0)
+        await tell(ui.card("🟠", "Helper account could not check a link", [
+            ui.kv("Helper", f"{helper.slot} · {ui.esc(helper.name)}"),
+            ui.kv("Problem", ui.i(what)),
+        ], foot="The other accounts are taking its turns. You will be told "
+                "when it works again."))
+    while helpers.recovered:
+        helper = helpers.recovered.pop(0)
+        await tell(ui.card("🟢", "Helper account is working again", [
+            ui.kv("Helper", f"{helper.slot} · {ui.esc(helper.name)}")]))
+
+
+async def one_round(full=True):
     # A ".set" whose promotion we never heard about is retried for ever.
     waiting = state.waiting_set
     if waiting and (not state.post or waiting.get("reply")):
@@ -399,9 +433,11 @@ async def one_round():
     old = state.get(before) if before else None
     parked, gone, relinked, back, warned, unclear = [], [], [], [], [], 0
     removed = []
-    for channel in list(state.channels):
+    # Link-only rounds skip parked channels: bringing one back needs the
+    # "." test, which only full rounds do.
+    for channel in [c for c in state.channels if full or not c.get("offline")]:
         try:
-            verdict, note = await engine.check(channel)
+            verdict, note = await engine.check(channel, full)
         except Exception as exc:          # a broken channel can't end a round
             log.exception("checking %s blew up", channel["id"])
             verdict, note = UNSURE, f"the check crashed ({engine.brief(exc)})"
@@ -445,15 +481,17 @@ async def one_round():
         await asyncio.sleep(config.GAP)
 
     state.d["checked"] = int(time.time())
+    if full:
+        state.d["dotted"] = state.d["checked"]
     await state.save()
     switched = bool(old and (old.get("offline") or not state.get(before)))
     if await engine.drop_post_if_banned():
         result = "post-lost"
     else:
         result = await engine.redraw_post()
-    log.info("round done: %s live, %s parked | newly parked %s, removed %s, "
+    log.info("%s round done: %s live, %s parked | newly parked %s, removed %s, "
              "relinked %s, recovered %s, unverified %s | post %s",
-             len(state.live()), len(state.dead()), len(parked) + len(gone),
+             "full" if full else "link", len(state.live()), len(state.dead()), len(parked) + len(gone),
              len(removed), len(relinked), len(back), unclear, result)
 
     for chunk in ui.pages(removed):
@@ -523,13 +561,15 @@ async def one_round():
 
 
 async def health_loop():
+    """Invite links every 3-4 min (random), the "." test every CHECK_EVERY."""
     await asyncio.sleep(20)
     while True:
+        full = time.time() - state.d.get("dotted", 0) >= config.CHECK_EVERY - 5
         try:
-            await round_now()
+            await round_now(full)
         except Exception:
             log.exception("health round crashed")
-        await asyncio.sleep(config.CHECK_EVERY)
+        await asyncio.sleep(random.uniform(config.LINK_MIN, config.LINK_MAX))
 
 
 _told_missing_right = set()
@@ -630,6 +670,10 @@ async def cmd_help(event):
                       row("/slots <n>", "how many link lines it has"),
                       row("/redraw", "rewrite the post now"),
                       row("/unset", "forget the redirect post")]),
+            ui.b("Helper accounts"),
+            ui.quote([row(".login", "add a helper account that shares the link checks"),
+                      row("/helpers", "list the helper accounts"),
+                      row(".logout <slot>", "log a helper out and remove it")]),
             ui.b("Cleanup"),
             ui.quote([row("/forget <id>", "remove a channel; it is not re-added automatically"),
                       row(".clearall", "wipe the account (asks first)")]),
@@ -659,6 +703,8 @@ async def cmd_status(event):
         ui.kv("Lines", str(state.slots())),
         ui.kv("Showing", ui.esc(chosen["title"]) if chosen else "nothing"),
         ui.kv("Last check", ui.when(state.d.get("checked"))),
+        ui.kv("Last \".\" test", ui.when(state.d.get("dotted"))),
+        ui.kv("Helpers", f"{len(helpers.all_helpers())} / {config.MAX_HELPERS}"),
     ]
     head = ui.card("📊", "Status", rows)
     if not state.channels:
@@ -850,6 +896,295 @@ async def cmd_use(event):
         ui.kv("Post", ui.post_result(await engine.redraw_post()))]))
 
 
+# ------------------------------------------------------ helper accounts
+# .login adds a helper account through this chat: phone -> code -> 2FA.
+# Only from the owner's own chat (not Saved Messages, where this account's
+# replies would look like answers). Codes and passwords are deleted as soon
+# as they are read.
+LOGIN_TIMEOUT = 300
+_login = None               # the login in progress, or None
+_login_lock = None
+
+
+def _in_login(event):
+    return (_login is not None and event.is_private and not event.out
+            and event.chat_id == _login["chat"] and event.sender_id == _login["user"])
+
+
+async def _end_login(note=None):
+    """Stop the login in progress and throw its half-made session away."""
+    global _login
+    login, _login = _login, None
+    if login is None:
+        return
+    if not login.get("done"):
+        try:
+            await login["client"].disconnect()
+        except Exception:
+            pass
+        helpers.forget_session(login["slot"])
+    if note:
+        await tell(note)
+
+
+async def _login_watchdog(token):
+    while _login is not None and _login["token"] == token:
+        if time.time() - _login["at"] > LOGIN_TIMEOUT:
+            await _end_login(ui.card("⌛", "Login cancelled",
+                                     foot="No answer for 5 minutes. Send .login "
+                                          "to start again."))
+            return
+        await asyncio.sleep(15)
+
+
+@owner
+async def cmd_login(event):
+    global _login, _login_lock
+    if event.out or event.sender_id != config.OWNER_ID:
+        await answer(event, ui.card("ℹ️", "Send .login from the owner account",
+                                    foot="Logins only run in the owner's chat "
+                                         "with this account."))
+        return
+    if _login is not None:
+        await answer(event, ui.card("⏳", "A login is already in progress",
+                                    foot="Answer the last question, or send "
+                                         ".cancel to stop it."))
+        return
+    slot = helpers.free_slot()
+    if slot is None:
+        await answer(event, ui.card("ℹ️", "All helper slots are in use", [
+            ui.kv("Helpers", f"{len(helpers.all_helpers())} / {config.MAX_HELPERS}")],
+            foot="Remove one with .logout <slot> first. /helpers lists them."))
+        return
+    if _login_lock is None:
+        _login_lock = asyncio.Lock()
+    helpers.forget_session(slot)               # leftovers of a failed attempt
+    client = helpers.new_client(slot)
+    try:
+        await client.connect()
+    except (OSError, *engine.HICCUP) as exc:
+        await answer(event, ui.card("⚠️", "Could not reach Telegram", [
+            ui.kv("Error", ui.i(engine.brief(exc)))]))
+        return
+    token = time.time()
+    _login = {"chat": event.chat_id, "user": event.sender_id, "slot": slot,
+              "client": client, "step": "phone", "at": token, "token": token}
+    asyncio.create_task(_login_watchdog(token))
+    await answer(event, ui.card("🔐", f"Add helper account {slot}", [
+        ui.kv("Step", "1 / 3 · phone number")],
+        text="Send the helper account's phone number with its country code, "
+             f"for example {ui.code('+14155550123')}.",
+        foot="Use a spare account: its session gives full access to it. "
+             "Send .cancel to stop."))
+
+
+async def on_login_input(event):
+    if not _in_login(event):
+        return
+    text = (event.raw_text or "").strip()
+    if not text or text.startswith("/") or re.match(r"(?i)^\.login\b", text):
+        return                                  # commands keep working
+    async with _login_lock:
+        if not _in_login(event):
+            return
+        if text.lower() == ".cancel":
+            await _end_login(ui.card("✋", "Login cancelled"))
+            return
+        if text.startswith(".") and _login["step"] != "password":
+            return                              # a dot command, not an answer
+        _login["at"] = time.time()
+        try:
+            await _login_step(event, text)
+        except (OSError, *engine.HICCUP) as exc:
+            await answer(event, ui.card("⚠️", "Telegram did not answer", [
+                ui.kv("Error", ui.i(engine.brief(exc)))],
+                foot="Send the same answer again, or .cancel."))
+        except RPCError as exc:
+            await _end_login(ui.card("❌", "Login failed", [
+                ui.kv("Error", ui.i(engine.brief(exc)))],
+                foot="Send .login to try again."))
+
+
+async def _forget_text(event):
+    """Codes and passwords must not stay in the chat."""
+    try:
+        await event.delete()
+    except (RPCError, *engine.HICCUP):
+        pass
+
+
+async def _login_step(event, text):
+    client, step = _login["client"], _login["step"]
+    if step == "phone":
+        phone = re.sub(r"[\s\-()]", "", text)
+        phone = phone if phone.startswith("+") else "+" + phone
+        if not re.fullmatch(r"\+\d{7,15}", phone):
+            await answer(event, ui.card("❌", "That is not a phone number",
+                                        foot="Example: +14155550123"))
+            return
+        try:
+            sent = await client.send_code_request(phone)
+        except (PhoneNumberInvalidError, PhoneNumberBannedError) as exc:
+            why = ("Telegram has banned this number"
+                   if isinstance(exc, PhoneNumberBannedError)
+                   else "Telegram says this number is invalid")
+            await answer(event, ui.card("❌", "Number refused", [ui.kv("Why", ui.i(why))],
+                                        foot="Send another number, or .cancel."))
+            return
+        except FloodWaitError as exc:
+            await _end_login(ui.card("❌", "Too many login attempts", [
+                ui.kv("Wait", f"{exc.seconds}s")], foot="Try .login again later."))
+            return
+        _login.update(step="code", phone=phone, hash=sent.phone_code_hash)
+        await answer(event, ui.card("🔐", "Login code sent", [
+            ui.kv("Step", "2 / 3 · login code"),
+            ui.kv("Phone", ui.code(phone))],
+            text="Telegram sent a code to that account's Telegram app. Send it "
+                 f"here {ui.b('with spaces between the digits')}, for example "
+                 f"{ui.code('1 2 3 4 5')}.",
+            foot="Telegram cancels a code sent without spaces. The message is "
+                 "deleted once read."))
+        return
+
+    await _forget_text(event)
+    if step == "code":
+        code = re.sub(r"\D", "", text)
+        try:
+            await client.sign_in(_login["phone"], code,
+                                 phone_code_hash=_login["hash"])
+        except PhoneCodeInvalidError:
+            await answer(event, ui.card("❌", "Wrong code",
+                                        foot="Send it again with spaces, or .cancel."))
+            return
+        except PhoneCodeExpiredError:
+            await _end_login(ui.card("❌", "That code expired",
+                                     foot="Send .login to get a new one."))
+            return
+        except SessionPasswordNeededError:
+            _login["step"] = "password"
+            await answer(event, ui.card("🔐", "Two-step verification is on", [
+                ui.kv("Step", "3 / 3 · 2FA password")],
+                text="Send the account's 2FA password.",
+                foot="The message is deleted once read."))
+            return
+    elif step == "password":
+        try:
+            await client.sign_in(password=text)
+        except PasswordHashInvalidError:
+            await answer(event, ui.card("❌", "Wrong password",
+                                        foot="Send it again, or .cancel."))
+            return
+    await _finish_login(event)
+
+
+async def _finish_login(event):
+    client, slot = _login["client"], _login["slot"]
+    me = await client.get_me()
+    if me.id == engine.ME or helpers.by_id(me.id):
+        why = ("that is the main account itself" if me.id == engine.ME
+               else "that account is already a helper")
+        try:
+            await client.log_out()             # end only the session just made
+        except (RPCError, *engine.HICCUP):
+            pass
+        await _end_login(ui.card("❌", "Not added", [ui.kv("Why", ui.i(why))],
+                                 foot="Send .login with a different account."))
+        return
+    helper = helpers.add(slot, client, me)
+    _login["done"] = True
+    await _end_login()
+    await answer(event, ui.card("✅", "Helper account added", [
+        ui.kv("Helper", f"{helper.slot} · {ui.esc(helper.name)}"),
+        ui.kv("ID", ui.code(helper.id)),
+        ui.kv("Helpers", f"{len(helpers.all_helpers())} / {config.MAX_HELPERS}"),
+    ], foot="It now takes turns checking invite links. It does not need to "
+            "join or be admin in any channel."))
+
+
+@owner
+async def cmd_helpers(event):
+    rows = []
+    for helper in helpers.all_helpers():
+        if helper.cooling():
+            status = f"🟠 resting {int(helper.cool_until - time.time())}s (rate limit)"
+        elif helper.problem:
+            status = "🟠 last check failed"
+        else:
+            status = "🟢 working"
+        rows.append(f"{ui.b(f'{helper.slot} · {helper.name}')}  {ui.code(helper.id)}"
+                    f"\n      {status}")
+    if not rows:
+        await answer(event, ui.card("👥", "Helper accounts",
+                                    text="None yet. Invite links are checked by "
+                                         "the main account alone.",
+                                    foot="Send .login to add one."))
+        return
+    await answer(event, ui.card(
+        "👥", f"Helper accounts · {len(rows)} / {config.MAX_HELPERS}",
+        text=ui.quote(rows),
+        foot="They take turns with the main account. .logout <slot> removes one."))
+
+
+@owner
+async def cmd_logout(event):
+    raw = event.pattern_match.group(1)
+    if not raw:
+        await answer(event, usage(".logout <slot>"))
+        return
+    helper = await helpers.remove(int(raw))
+    if helper is None:
+        await answer(event, ui.card("❌", "No helper in that slot",
+                                    foot="Run /helpers to see the slots."))
+        return
+    await answer(event, ui.card("🚪", "Helper account removed", [
+        ui.kv("Helper", f"{helper.slot} · {ui.esc(helper.name)}")],
+        foot="It was logged out and its session file deleted."))
+
+
+# ------------------------------------------------------------ owner phrase
+def _norm(text):
+    return " ".join((text or "").split()).casefold()
+
+
+async def on_phrase(event):
+    """OWNER_PHRASE, sent privately to this account, makes the sender owner."""
+    if not config.OWNER_PHRASE or not event.is_private or event.out:
+        return
+    if _norm(event.raw_text) != _norm(config.OWNER_PHRASE):
+        return
+    await _forget_text(event)              # keep the phrase out of the chat
+    sender = await event.get_sender()
+    if not isinstance(sender, types.User) or sender.bot or sender.id == engine.ME:
+        return
+    if sender.id == config.OWNER_ID:
+        await answer(event, ui.card("ℹ️", "You are already the owner"))
+        return
+    old = config.OWNER_ID
+    if _login is not None:
+        await _end_login()
+    config.OWNER_ID = sender.id
+    config.set_env("OWNER_ID", sender.id)
+    name = f"@{sender.username}" if sender.username else (sender.first_name or "")
+    log.warning("ownership moved from %s to %s (%s) by the owner phrase",
+                old, sender.id, name)
+    await tell(ui.card("👑", "You are now the owner", [
+        ui.kv("Account", ui.esc(name or sender.id)),
+        ui.kv("ID", ui.code(sender.id)),
+    ], text="Every notification now comes to this chat, and only this account "
+            "can give commands. OWNER_ID in .env was updated.",
+        foot="Send /help for the command list."))
+    if old and old != sender.id:
+        try:
+            await tg.send_message(old, ui.card("👑", "Ownership moved", [
+                ui.kv("New owner", ui.esc(name or sender.id)),
+                ui.kv("ID", ui.code(sender.id)),
+            ], foot="This account no longer receives notifications or accepts "
+                    "commands. Send the owner phrase to take it back."),
+                parse_mode=ui.HTML)
+        except (ValueError, RPCError, *engine.HICCUP) as exc:
+            log.info("could not tell the old owner %s: %s", old, engine.brief(exc))
+
+
 # ---------------------------------------------------------------- .clearall
 @owner
 async def cmd_clearall(event):
@@ -975,6 +1310,8 @@ async def find_channel(line):
 async def on_dm(event):
     if not event.is_private or event.sender_id != config.OWNER_ID or event.out:
         return
+    if _login is not None and _in_login(event):
+        return                              # answers to the .login questions
     text = event.raw_text or ""
     if text.startswith(("/", ".")):
         return                              # commands have their own handlers
@@ -1030,6 +1367,8 @@ async def on_dm(event):
 # ------------------------------------------------------------------- start
 def hook_up():
     tg.add_event_handler(on_set, events.NewMessage(pattern=SET))
+    tg.add_event_handler(on_phrase, events.NewMessage(incoming=True))
+    tg.add_event_handler(on_login_input, events.NewMessage(incoming=True))
     tg.add_event_handler(on_membership, events.Raw(types.UpdateChannelParticipant))
     for handler, pattern in (
         (cmd_help, r"(?i)^/(?:start|help)\s*$"),
@@ -1044,6 +1383,9 @@ def hook_up():
         (cmd_forget, r"(?i)^/forget(?:\s+(-?\d+))?\s*$"),
         (cmd_use, r"(?i)^/use(?:\s+(-?\d+))?\s*$"),
         (cmd_clearall, r"(?i)^\.clearall(\s+confirm)?\s*$"),
+        (cmd_login, r"(?i)^\.login\s*$"),
+        (cmd_helpers, r"(?i)^/helpers\s*$"),
+        (cmd_logout, r"(?i)^\.logout(?:\s+(\d+))?\s*$"),
     ):
         tg.add_event_handler(handler, events.NewMessage(pattern=pattern))
     tg.add_event_handler(on_dm, events.NewMessage())
@@ -1084,6 +1426,7 @@ async def start():
     log.info("commands accepted from OWNER_ID=%s and from this account itself",
              config.OWNER_ID)
 
+    await helpers.load()
     asyncio.create_task(health_loop())
     asyncio.create_task(sync_loop())
     account = f"@{me.username}" if me.username else str(me.id)
@@ -1092,8 +1435,12 @@ async def start():
         ui.kv("Pool", f"🟢 {len(state.live())} live · 🔴 {len(state.dead())} parked"),
         ui.kv("Post", f"live in {ui.code(state.post['chat'])}" if state.post
               else "not set"),
-        ui.kv("Checks", f"every {config.CHECK_EVERY // 60 or 1} min"),
+        ui.kv("Links", f"checked every {config.LINK_MIN // 60}-"
+                       f"{-(-config.LINK_MAX // 60)} min"),
+        ui.kv("\".\" test", f"every {config.CHECK_EVERY // 60 or 1} min"),
+        ui.kv("Helpers", f"{len(helpers.all_helpers())} / {config.MAX_HELPERS}"),
     ], foot="Send /help for the command list."))
+    await report_helpers()
     log.info("watching…")
     await tg.run_until_disconnected()
 

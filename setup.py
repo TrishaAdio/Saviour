@@ -107,17 +107,29 @@ def read_env():
     return out
 
 
-def write_env(values):
+KNOWN = ("API_ID", "API_HASH", "OWNER_ID", "POST_SLOTS", "OWNER_PHRASE")
+
+
+def write_env(values, saved=None):
+    # Settings added by hand (CHECK_EVERY=…, MAX_HELPERS=…) survive a re-run.
+    kept = [f"{k}={v}" for k, v in (saved or {}).items() if k not in KNOWN]
+    phrase = values.get("OWNER_PHRASE", "")
     ENV.write_text("\n".join([
         "# Written by setup.py — edit by hand or run setup again.",
         f"API_ID={values['API_ID']}",
         f"API_HASH={values['API_HASH']}",
         f"OWNER_ID={values['OWNER_ID']}",
         f"POST_SLOTS={values['POST_SLOTS']}",
+        *([f"OWNER_PHRASE={phrase}"] if phrase else []),
+        *kept,
         "",
         "# Optional:",
         "# POST_TITLE=none        # bold line above the links; none = no title",
         "# CHECK_EVERY=900        # seconds between \".\" tests (15 min)",
+        "# LINK_CHECK_MIN=180     # invite links are checked at a random time",
+        "# LINK_CHECK_MAX=240     #   between these two (seconds)",
+        "# MAX_HELPERS=2          # helper accounts .login may add",
+        "# OWNER_PHRASE=          # sending this text makes the sender the owner",
         "# SYNC_EVERY=900         # seconds between searches for new channels",
         "# GAP=3                  # seconds between two channels in a round",
         "# MAX_WAIT=300           # longest flood-wait to sit out",
@@ -275,8 +287,19 @@ def main():
     session = HERE / (saved.get("SESSION_NAME") or config.SESSION)
     owner = asyncio.run(sign_in(int(api_id), api_hash, session))
 
-    write_env({"API_ID": api_id, "API_HASH": api_hash,
-               "OWNER_ID": str(owner), "POST_SLOTS": slots})
+    step("Owner phrase (optional)")
+    hint("Anyone who sends this exact text to the bot account becomes the owner.")
+    hint("Keep it secret. Press Enter to skip, or keep the current one.")
+    try:
+        phrase = input(f"  {W}›{X} Owner phrase"
+                       f"{' [keep current]' if saved.get('OWNER_PHRASE') else ''}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print(f"\n{R}Setup cancelled.{X}")
+        raise SystemExit(1)
+    phrase = phrase or saved.get("OWNER_PHRASE", "")
+
+    write_env({"API_ID": api_id, "API_HASH": api_hash, "OWNER_ID": str(owner),
+               "POST_SLOTS": slots, "OWNER_PHRASE": phrase}, saved)
     good(f".env written, readable only by you: {ENV}")
 
     runner = "venv/bin/python3" if (VENV / "bin" / "python3").exists() else "python3"

@@ -9,3 +9,5 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+helpers/
+.env.tmp

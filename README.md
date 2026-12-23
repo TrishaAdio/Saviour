@@ -75,7 +75,23 @@ https://t.me/+pbib86sOwyU1NjRh
 Every line shows the channel that is currently live. When it dies, the **same
 post is edited** to show the next one — never reposted.
 
-### 3. The "." test — every 15 minutes
+### 3. Invite-link checks — every 3 to 4 minutes
+At a random time every 3 to 4 minutes (`LINK_CHECK_MIN` / `LINK_CHECK_MAX`),
+each live channel's invite link is opened the way a visitor would open it.
+
+- **The link works** → nothing changes.
+- **The link is dead** → a second account confirms it first (if you have a
+  helper), then a fresh link is made and the post is edited to show it.
+- **The link is dead and no new one can be made** (for example the
+  *Invite Users via Link* right was removed) → the channel leaves the post
+  **at once** and the post switches to the next working channel. It is
+  re-tested every round and returns by itself once it has a working link.
+
+The checks rotate between the main account and your helper accounts (see
+*Helper accounts* below), one channel after another, so no single account
+runs into Telegram's rate limits.
+
+### 4. The "." test — every 15 minutes
 Every `CHECK_EVERY` seconds (default 900 = 15 min), or when you send
 **`.check`**, the account **posts a `.` in each channel and deletes it at
 once**. Nothing else is ever changed: no bio, no name.
@@ -112,7 +128,33 @@ park the channel.
 > The account needs the **Post Messages** right in every backup channel.
 > Without it the `.` is refused and the channel counts as deleted.
 
-### 5. Why you can't lose a working channel
+### 5. Helper accounts
+Send **`.login`** in your chat with the bot account to add a helper (up to
+`MAX_HELPERS`, default 2). It asks for the helper's phone number, the login
+code and the 2FA password. Send the code **with spaces** (`1 2 3 4 5`):
+Telegram cancels a code that is sent unchanged in a chat. The code and
+password messages are deleted as soon as they are read. `.cancel` stops a
+login; it also stops by itself after 5 minutes without an answer.
+
+Helpers do not join, post or need admin rights. They only take turns opening
+the invite links. You are told when a helper:
+
+- is rate-limited or can't open a link (once, then again when it recovers), or
+- is logged out, terminated from another device, deleted or banned. Its
+  session is removed and the other accounts carry on.
+
+`/helpers` lists them; `.logout <slot>` logs one out and deletes its session.
+Sessions are stored in `helpers/` (gitignored, readable only by you).
+
+### 6. Owner phrase
+Set `OWNER_PHRASE` in `.env` (or answer the question in `setup.py`). Whoever
+sends that exact text to the bot account in a private chat becomes the owner:
+`OWNER_ID` in `.env` is rewritten, the message with the phrase is deleted, and
+the previous owner is told. Capitals and extra spaces don't matter. There is
+only ever one owner. Leave it empty to switch this off, and keep it secret:
+whoever knows it controls the bot.
+
+### 7. Why you can't lose a working channel
 - **Unclear is not dead.** A timeout, a server error, a flood-wait or a reply
   we can't read counts as *unsure* — no strike, no change.
 - **Strikes only for the rest.** Problems the `.` test can't settle (e.g. a
@@ -146,6 +188,9 @@ It names the user ID that was ignored. That's the ID `OWNER_ID` needs to be
 | `/use <id>` | show this channel in the post |
 | `/slots <n>` | how many link lines the post has |
 | `/redraw` | rewrite the post now |
+| `.login` | add a helper account (phone → code → 2FA) |
+| `/helpers` | list the helper accounts |
+| `.logout <slot>` | log a helper out and remove it |
 | `/forget <id>` | remove a channel; it is not re-added until you paste its link or re-promote the account |
 | `/unset` | forget the redirect post |
 | `.clearall` | wipe the account (asks first) |
@@ -195,6 +240,9 @@ session); clean up with `pkill -f saviour.py`.
 | `POST_SLOTS` | `5` | link lines in the post |
 | `POST_TITLE` | `none` | bold line above the links |
 | `CHECK_EVERY` | `900` | seconds between `.` tests (15 min) |
+| `LINK_CHECK_MIN` / `LINK_CHECK_MAX` | `180` / `240` | invite links are checked at a random time in this window (seconds) |
+| `MAX_HELPERS` | `2` | helper accounts `.login` may add |
+| `OWNER_PHRASE` | — | sending this text makes the sender the owner; empty = off |
 | `SYNC_EVERY` | `900` | seconds between searches for new channels (`0` = off) |
 | `GAP` | `3` | seconds between two channels in one round |
 | `MAX_WAIT` | `300` | longest flood-wait to sit out |
@@ -207,7 +255,8 @@ State lives in `data.json`, logs in `saviour.log`.
 
 ```
 saviour.py   the bot: events, commands, the check loop
-engine.py    all Telegram work: the "." test, links, the post
+engine.py    all Telegram work: the "." test, rotated link checks, the post
+helpers.py   helper accounts added with .login
 ui.py        how every message looks: cards, lists, escaping, paging
 template.py  reply-.set posts: keep their formatting, swap only the links
 state.py     the JSON file it remembers things in

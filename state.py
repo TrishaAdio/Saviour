@@ -21,6 +21,7 @@ EMPTY = {
     "active": None,      # id of the channel shown in the post
     "begging": False,    # already asked the owner for new links
     "checked": 0,        # unix time of the last finished round
+    "dotted": 0,         # unix time of the last round with the "." test
     "forgotten": [],     # ids removed by /forget or found banned/deleted:
                          # the background search must never re-add them
 }
