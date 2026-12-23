@@ -111,7 +111,7 @@ KNOWN = ("API_ID", "API_HASH", "OWNER_ID", "POST_SLOTS", "OWNER_PHRASE")
 
 
 def write_env(values, saved=None):
-    # Settings added by hand (CHECK_EVERY=…, MAX_HELPERS=…) survive a re-run.
+    # Settings added by hand (MAX_HELPERS=…, POST_TITLE=…) survive a re-run.
     kept = [f"{k}={v}" for k, v in (saved or {}).items() if k not in KNOWN]
     phrase = values.get("OWNER_PHRASE", "")
     ENV.write_text("\n".join([
@@ -125,9 +125,6 @@ def write_env(values, saved=None):
         "",
         "# Optional:",
         "# POST_TITLE=none        # bold line above the links; none = no title",
-        "# CHECK_EVERY=900        # seconds between \".\" tests (15 min)",
-        "# LINK_CHECK_MIN=180     # invite links are checked at a random time",
-        "# LINK_CHECK_MAX=240     #   between these two (seconds)",
         "# MAX_HELPERS=2          # helper accounts .login may add",
         "# OWNER_PHRASE=          # sending this text makes the sender the owner",
         "# SYNC_EVERY=900         # seconds between searches for new channels",

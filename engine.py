@@ -158,21 +158,22 @@ def public_name(link):
 
 
 # --------------------------------------------- invite-link checks, rotated
-# Each link check is done by the next account in line - the main account,
-# then helper 1, then helper 2, then the main account again - so the checks
-# are spread out and no account hits Telegram's rate limits. A rate-limited
-# account sits out until its wait is over; the next one takes its turn.
+# Link checks are done by the helper accounts, taking turns: helper 1, then
+# helper 2, then helper 1 again. The main account only steps in when no
+# helper is free (none added, or all rate-limited), so it stays rested for
+# the "." test and the post. A rate-limited helper sits out until its wait
+# is over; the other one takes its turns.
 _turn = 0
 _main_cool = 0.0
 
 
 def _lineup():
-    """Every account that may check right now, in rotation order."""
-    accounts = ([None] if time.time() >= _main_cool else []) + helpers.ready()
-    if not accounts:
-        return []
-    start = _turn % len(accounts)
-    return accounts[start:] + accounts[:start]
+    """Every account that may check right now: helpers in turn, main last."""
+    ready = helpers.ready()
+    if ready:
+        start = _turn % len(ready)
+        ready = ready[start:] + ready[:start]
+    return ready + ([None] if time.time() >= _main_cool else [])
 
 
 def _who(account):
@@ -358,7 +359,7 @@ async def check(channel, full=True):
     """Check one channel. Returns (verdict, note).
 
     full=True  : the "." test, then the invite link (every CHECK_EVERY).
-    full=False : the invite link only (every LINK_CHECK_MIN-MAX seconds).
+    full=False : the invite link only (every 1-2 minutes).
     Nothing is ever changed in the channel - no bio, no name.
     """
     try:
